@@ -855,6 +855,7 @@ button{ font-family:inherit; }
 </div>
 
 <script src="./tts.js"></script>
+<script src="./dot-tunes-link.js"></script>
 <script>
 (function(){
 "use strict";
@@ -948,6 +949,8 @@ var I18N = {
 
   "dp.connect": { ko: "닷패드 연결", en: "Connect Dot Pad", ja: "ドットパッド接続" },
   "dp.connected": { ko: "닷패드 연결됨", en: "Dot Pad connected", ja: "ドットパッド接続済み" },
+  "dp.viaTunes": { ko: "Dot Tunes로 연결됨", en: "Connected via Dot Tunes", ja: "Dot Tunes経由で接続済み" },
+  "dp.tunesWaiting": { ko: "Dot Tunes에서 닷패드를 기다리는 중", en: "Waiting for a Dot Pad in Dot Tunes", ja: "Dot Tunesでドットパッドを待っています" },
 
   "sound.onAria": { ko: "음성 켜짐, 누르면 끔", en: "Voice on, press to mute", ja: "音声オン、押すとミュート" },
   "sound.offAria": { ko: "음성 꺼짐, 누르면 켬", en: "Voice off, press to unmute", ja: "音声オフ、押すとオン" },
@@ -1095,6 +1098,8 @@ var I18N = {
   "speak.soundOn": { ko: "소리를 켰어요.", en: "Sound turned on.", ja: "音をオンにしました。" },
   "speak.dotpadConnected": { ko: "닷패드가 연결됐어요. F1부터 F4가 위, 아래, 왼쪽, 오른쪽이에요.", en: "Dot Pad connected. F1 through F4 are up, down, left, and right.", ja: "ドットパッドが接続されました。F1からF4が上・下・左・右です。" },
   "speak.noBluetooth": { ko: "이 브라우저는 블루투스를 지원하지 않아요. 크롬이나 엣지에서 열어 주세요.", en: "This browser doesn't support Bluetooth. Please open this in Chrome or Edge.", ja: "このブラウザはBluetoothに対応していません。ChromeまたはEdgeで開いてください。" },
+  "speak.tunesConnected": { ko: "Dot Tunes로 닷패드가 연결됐어요. F1부터 F4가 위, 아래, 왼쪽, 오른쪽이에요.", en: "Dot Pad connected via Dot Tunes. F1 through F4 are up, down, left, and right.", ja: "Dot Tunes経由でドットパッドが接続されました。F1からF4が上・下・左・右です。" },
+  "speak.tunesWaiting": { ko: "Dot Tunes에서 닷패드를 기다리는 중이에요. Dot Tunes에 닷패드를 연결하면 바로 이어져요.", en: "Waiting for a Dot Pad in Dot Tunes. It will continue as soon as a Dot Pad is connected to Dot Tunes.", ja: "Dot Tunesでドットパッドを待っています。Dot Tunesにドットパッドを接続するとすぐに続きます。" },
   "speak.dotpadFailed": { ko: "닷패드 연결에 실패했어요.", en: "Failed to connect the Dot Pad.", ja: "ドットパッドの接続に失敗しました。" },
   "speak.noneYet": { ko: "아직 안내가 없어요.", en: "No hint yet.", ja: "まだ案内がありません。" }
 };
@@ -1141,6 +1146,7 @@ function applyI18n(){
 // 현재 화면(타이틀)에서 상태에 따라 다시 계산해 그려야 하는 동적 텍스트를 새 언어로 갱신
 function retranslateDynamic(){
   try{ if (typeof updateModeGuide === "function") updateModeGuide(); }catch(e){}
+  try{ if (typeof refreshDotPadLabel === "function") refreshDotPadLabel(); }catch(e){}
 }
 
 window.setLang = function(l){
@@ -1281,6 +1287,7 @@ function buildTutorialBitmap(kind){
 var DotPad = (function(){
   var sdk = null, scanner = null, KeyCodes = null, DataCodes = null;
   var connected = false, onStatusChange = null;
+  var tunes = null; // Dot Tunes 링크(있으면 SDK 직접 연결 대신 사용)
 
   function handleKey(device, keyCode){
     if (!KeyCodes) return;
@@ -1305,6 +1312,7 @@ var DotPad = (function(){
       sdk = new m.DotPadSDK();
       scanner = new m.DotPadScanner();
       sdk.setCallBack(function(device, code){
+        if (tunes) return; // Dot Tunes 모드에서는 직접 연결 이벤트를 쓰지 않음
         if (code === DataCodes.Connected){
           connected = true;
           if (onStatusChange) onStatusChange(true);
@@ -1318,7 +1326,23 @@ var DotPad = (function(){
     }catch(e){ return false; }
   }
 
+  // Dot Tunes(닷패드 Windows 앱)가 켜져 있으면 그쪽으로 닷패드를 쓴다. 없으면 기존 직접 연결 유지.
+  async function tryDotTunes(){
+    if (!window.DotTunesLink || tunes || connected) return false;
+    var link = await window.DotTunesLink.open({
+      onKey: function(keyCode){ handleKey(null, keyCode); },
+      onStatus: function(st){ if (onStatusChange) onStatusChange(!st.waiting, st); }
+    });
+    if (!link) return false;
+    if (connected){ link.close(); return false; } // 그사이 사용자가 직접 연결했으면 섞지 않음
+    tunes = link;
+    tunes.clear(); // 직접 연결 때의 displayAllDown()과 같은 시작
+    if (onStatusChange) onStatusChange(!tunes.waiting, tunes.status());
+    return true;
+  }
+
   async function requestConnect(){
+    if (tunes) return { ok: false, reason: "dot-tunes" }; // Dot Tunes가 닷패드를 맡음 — 직접 연결과 섞지 않음
     if (!navigator.bluetooth){ return { ok: false, reason: "no-bluetooth" }; }
     if (!sdk){
       var loaded = await loadSDK();
@@ -1345,12 +1369,14 @@ var DotPad = (function(){
   }
 
   function render(hex){
+    if (tunes){ tunes.render(hex, null); return; }
     if (!sdk || !connected) return;
     try{ sdk.displayGraphicData(hex); }catch(e){}
   }
 
   // 승/패 순간의 촉각 펄스: 전체 up→down 몇 번 깜빡여 극적인 순간을 손끝으로도 전달
   async function pulse(times){
+    if (tunes){ try{ await tunes.pulse(times || 3, 90, 70); }catch(e){} return; }
     if (!sdk || !connected) return;
     try{
       for (var i = 0; i < (times || 3); i++){
@@ -1367,7 +1393,9 @@ var DotPad = (function(){
     requestConnect: requestConnect,
     render: render,
     pulse: pulse,
-    isConnected: function(){ return connected; },
+    tryDotTunes: tryDotTunes,
+    tunesStatus: function(){ return tunes ? tunes.status() : null; },
+    isConnected: function(){ return connected || !!(tunes && !tunes.waiting); },
     onStatus: function(fn){ onStatusChange = fn; }
   };
 })();
@@ -2400,14 +2428,31 @@ function drawPin(){
   }
 }
 
-function updateDotPadUI(connected){
+var lastDpUIState = "", lastDpUIArgs = null;
+// 언어를 바꿔도 연결 상태 문구가 «닷패드 연결»로 되돌아가지 않게 다시 칠한다(음성 없음)
+function refreshDotPadLabel(){
+  if (!lastDpUIArgs) return;
+  var viaTunes = lastDpUIArgs.viaTunes, connected = lastDpUIArgs.connected;
+  var label = viaTunes ? (connected ? t("dp.viaTunes") : t("dp.tunesWaiting"))
+                       : (connected ? t("dp.connected") : t("dp.connect"));
   var labels = document.querySelectorAll(".dp-label");
   for (var i = 0; i < labels.length; i++){
-    labels[i].textContent = connected ? t("dp.connected") : t("dp.connect");
+    labels[i].textContent = label;
   }
+}
+function updateDotPadUI(connected, info){
+  var viaTunes = !!(info && info.via === "dot-tunes");
+  lastDpUIArgs = { viaTunes: viaTunes, connected: !!connected };
+  refreshDotPadLabel();
   var btns = [document.getElementById("btn-dotpad-title"), document.getElementById("btn-dotpad-game")];
   btns.forEach(function(b){ if (b) b.setAttribute("aria-pressed", connected ? "true" : "false"); });
-  if (connected){
+  var key = (viaTunes ? "tunes-" : "ble-") + (connected ? "on" : "off");
+  if (key === lastDpUIState) return; // 같은 상태를 반복해서 읽지 않음
+  lastDpUIState = key;
+  if (viaTunes){
+    speak(t(connected ? "speak.tunesConnected" : "speak.tunesWaiting"));
+    if (connected){ try{ DotPad.render(encodePins(buildBitmap(state))); }catch(e){} } // 첫 화면을 바로 낸다
+  } else if (connected){
     speak(t("speak.dotpadConnected"));
   }
 }
@@ -2415,7 +2460,10 @@ function updateDotPadUI(connected){
 async function handleConnectDotPad(){
   AudioEngine.resume();
   var res = await DotPad.requestConnect();
-  if (!res.ok && res.reason === "no-bluetooth"){
+  if (!res.ok && res.reason === "dot-tunes"){
+    var st = DotPad.tunesStatus();
+    speak(t(st && !st.waiting ? "speak.tunesConnected" : "speak.tunesWaiting"));
+  } else if (!res.ok && res.reason === "no-bluetooth"){
     speak(t("speak.noBluetooth"));
   } else if (!res.ok && res.reason !== "cancelled"){
     speak(t("speak.dotpadFailed"));
@@ -2592,7 +2640,8 @@ function init(){
   });
 
   DotPad.onStatus(updateDotPadUI);
-  DotPad.loadSDK(); // 클래스 준비만(실제 연결은 버튼의 사용자 제스처로)
+  // 클래스 준비만(실제 연결은 버튼의 사용자 제스처로). 이어서 Dot Tunes가 켜져 있는지 물어본다.
+  DotPad.loadSDK().then(function(){ return DotPad.tryDotTunes(); });
   postToHost("ready", {});
 }
 
